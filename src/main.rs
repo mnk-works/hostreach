@@ -162,17 +162,35 @@ async fn main() -> Result<()> {
     pb.finish_with_message("done");
     eprintln!("{}", summary);
 
-    // Desktop notification via OSC 99 (kitty protocol)
+    // Desktop notification via OSC 99 (kitty protocol).
+    // If running inside tmux, wrap in DCS passthrough so tmux forwards it:
+    //   ESC Ptmux ; <OSC-99-with-doubled-ESC> ESC \
+    // Every \x1b inside the OSC payload must be doubled to \x1b\x1b.
+    // Outside tmux, send raw OSC 99.
     let msg = format!(
         "hostreach done: {} targets, {} reachable ({:.1}s)",
         targets.len(),
         reachable_count,
         dur_s
     );
-    let notif = format!("\x1b]99;i=hostreach:d=1:p=body:s=system;{}\x1b\\", msg);
+    let osc99 = format!("\x1b]99;i=hostreach:d=1:p=body:s=system;{}\x1b\\", msg);
+    let in_tmux = std::env::var("TMUX").is_ok();
+    let final_seq = if in_tmux {
+        let mut passthrough = String::from("\x1bPtmux;");
+        for b in osc99.bytes() {
+            if b == 0x1b {
+                passthrough.push('\x1b');
+            }
+            passthrough.push(b as char);
+        }
+        passthrough.push_str("\x1b\\");
+        passthrough
+    } else {
+        osc99
+    };
     use std::io::Write as _;
-    let mut se = std::io::stderr();
-    let _ = se.write_all(notif.as_bytes());
+    let mut se = std::io::stdout();
+    let _ = se.write_all(final_seq.as_bytes());
     let _ = se.write_all(b"\n");
     let _ = se.flush();
 
